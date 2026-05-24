@@ -64,12 +64,33 @@ local function setPointerDown(slot, down)
     end
 end
 
+-- Translate Android's AMOTION_EVENT_TOOL_TYPE_* (NDK) to ABS_MT_TOOL_TYPE
+-- values. The mapping matches the Elan-panel convention KOReader (and the
+-- pencil.koplugin) already use, where 1 is the pen tip and 2 the eraser end
+-- (see comment "Based on ABS_MT_TOOL_TYPE values on Elan panels" in
+-- frontend/device/input.lua).
+--   AMOTION_EVENT_TOOL_TYPE_STYLUS (2) -> 1 (pen)
+--   AMOTION_EVENT_TOOL_TYPE_ERASER (4) -> 2 (eraser)
+--   otherwise                          -> 0 (finger)
+local function androidToolToAbs(android_tool)
+    if android_tool == C.AMOTION_EVENT_TOOL_TYPE_STYLUS then return 1 end
+    if android_tool == C.AMOTION_EVENT_TOOL_TYPE_ERASER then return 2 end
+    return 0
+end
+
+local function emitToolType(event, slot, index, timev)
+    local ok, tool = pcall(android.lib.AMotionEvent_getToolType, event, index)
+    if not ok or tool == nil then return end
+    genEmuEvent(C.EV_ABS, C.ABS_MT_TOOL_TYPE, androidToolToAbs(tool), timev)
+end
+
 local function genTouchDownEvent(event, slot, index)
     local x = android.lib.AMotionEvent_getX(event, index)
     local y = android.lib.AMotionEvent_getY(event, index)
     local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(event))
     genEmuEvent(C.EV_ABS, C.ABS_MT_SLOT, slot, timev)
     genEmuEvent(C.EV_ABS, C.ABS_MT_TRACKING_ID, slot, timev)
+    emitToolType(event, slot, index, timev)
     genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_X, x, timev)
     genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_Y, y, timev)
     genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0, timev)
@@ -91,6 +112,7 @@ local function genTouchMoveEvent(event, timev, slot, index)
     local x = android.lib.AMotionEvent_getX(event, index)
     local y = android.lib.AMotionEvent_getY(event, index)
     genEmuEvent(C.EV_ABS, C.ABS_MT_SLOT, slot, timev)
+    emitToolType(event, slot, index, timev)
     genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_X, x, timev)
     genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_Y, y, timev)
 end
