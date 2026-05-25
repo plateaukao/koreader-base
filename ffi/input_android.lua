@@ -134,6 +134,59 @@ end
 -- NOTE: The documentation is not always super clear on the fact that the data is always at index 0 for
 --       AMOTION_EVENT_ACTION_DOWN & AMOTION_EVENT_ACTION_UP, so, use the source, Luke! c.f., TouchInputMapper::dispatchMotion @
 -- https://android.googlesource.com/platform//frameworks/native/+/master/services/inputflinger/reader/mapper/TouchInputMapper.cpp
+-- When the Sony stylus overlay (a Java SurfaceView in the launcher,
+-- ported from sony_draw) is active, forward stylus/eraser events to it
+-- BEFORE we cook them into evdev events for KOReader's Lua input loop.
+-- KOReader's NativeActivity drains all AInputEvents here, so without
+-- this forward the Java view never sees the events and DHW + the stroke
+-- bitmap render never engage.
+local ERASER_BUTTON_MASK = bit.bor(
+    C.AMOTION_EVENT_BUTTON_TERTIARY,
+    C.AMOTION_EVENT_BUTTON_STYLUS_PRIMARY,
+    C.AMOTION_EVENT_BUTTON_STYLUS_SECONDARY)
+
+local function maybeForwardStylusToOverlay(motion_event, action_masked, action_full)
+    if not android.stylusOverlayInjectEvent then return end
+    local idx = 0
+    if action_masked == C.AMOTION_EVENT_ACTION_POINTER_DOWN
+       or action_masked == C.AMOTION_EVENT_ACTION_POINTER_UP then
+        idx = bit.rshift(
+            bit.band(action_full, C.AMOTION_EVENT_ACTION_POINTER_INDEX_MASK),
+            C.AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
+    end
+    local tool = android.lib.AMotionEvent_getToolType(motion_event, idx)
+    if tool ~= C.AMOTION_EVENT_TOOL_TYPE_STYLUS
+       and tool ~= C.AMOTION_EVENT_TOOL_TYPE_ERASER then
+        return
+    end
+    -- A Sony / Wacom EMR pen's side button doesn't change the tool type;
+    -- it shows up in buttonState. The TERTIARY mapping matches what Sony's
+    -- own apps (DigitalPaperApp / NoteCreator) treat as "eraser button".
+    -- Include the standard stylus aliases too for other pens.
+    local buttons = android.lib.AMotionEvent_getButtonState(motion_event)
+    local erase = (tool == C.AMOTION_EVENT_TOOL_TYPE_ERASER)
+                  or (bit.band(buttons, ERASER_BUTTON_MASK) ~= 0)
+    local x = android.lib.AMotionEvent_getX(motion_event, idx)
+    local y = android.lib.AMotionEvent_getY(motion_event, idx)
+    -- pointer DOWN/UP map onto MotionEvent's ACTION_DOWN/ACTION_UP for our
+    -- single-pointer overlay; MOVE replays the historical samples too.
+    if action_masked == C.AMOTION_EVENT_ACTION_DOWN
+       or action_masked == C.AMOTION_EVENT_ACTION_POINTER_DOWN then
+        android.stylusOverlayInjectEvent(0 --[[ACTION_DOWN]], x, y, erase)
+    elseif action_masked == C.AMOTION_EVENT_ACTION_UP
+           or action_masked == C.AMOTION_EVENT_ACTION_POINTER_UP then
+        android.stylusOverlayInjectEvent(1 --[[ACTION_UP]], x, y, erase)
+    elseif action_masked == C.AMOTION_EVENT_ACTION_MOVE then
+        local hist = tonumber(android.lib.AMotionEvent_getHistorySize(motion_event))
+        for i = 0, hist - 1 do
+            local hx = android.lib.AMotionEvent_getHistoricalX(motion_event, idx, i)
+            local hy = android.lib.AMotionEvent_getHistoricalY(motion_event, idx, i)
+            android.stylusOverlayInjectEvent(2 --[[ACTION_MOVE]], hx, hy, erase)
+        end
+        android.stylusOverlayInjectEvent(2 --[[ACTION_MOVE]], x, y, erase)
+    end
+end
+
 local function motionEventHandler(motion_event)
     if android.isTouchscreenIgnored() then
         return
@@ -141,6 +194,7 @@ local function motionEventHandler(motion_event)
 
     local action = android.lib.AMotionEvent_getAction(motion_event)
     local flags = bit.band(action, C.AMOTION_EVENT_ACTION_MASK)
+    maybeForwardStylusToOverlay(motion_event, flags, action)
     if flags == C.AMOTION_EVENT_ACTION_DOWN then
         -- Happens on the *first* contact of a gesture (data is always at index 0),
         local slot = android.lib.AMotionEvent_getPointerId(motion_event, 0)
