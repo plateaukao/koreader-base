@@ -72,6 +72,15 @@ end
 --   AMOTION_EVENT_TOOL_TYPE_STYLUS (2) -> 1 (pen)
 --   AMOTION_EVENT_TOOL_TYPE_ERASER (4) -> 2 (eraser)
 --   otherwise                          -> 0 (finger)
+-- Sony / Wacom EMR pens keep toolType=STYLUS even when the side button is
+-- held — they only signal "eraser" via the MotionEvent buttonState. Treat
+-- any of these three bits as eraser intent, matching what sony_draw &
+-- DigitalPaperApp do.
+local ERASER_BUTTON_MASK = bit.bor(
+    C.AMOTION_EVENT_BUTTON_TERTIARY,
+    C.AMOTION_EVENT_BUTTON_STYLUS_PRIMARY,
+    C.AMOTION_EVENT_BUTTON_STYLUS_SECONDARY)
+
 local function androidToolToAbs(android_tool)
     if android_tool == C.AMOTION_EVENT_TOOL_TYPE_STYLUS then return 1 end
     if android_tool == C.AMOTION_EVENT_TOOL_TYPE_ERASER then return 2 end
@@ -81,7 +90,17 @@ end
 local function emitToolType(event, slot, index, timev)
     local ok, tool = pcall(android.lib.AMotionEvent_getToolType, event, index)
     if not ok or tool == nil then return end
-    genEmuEvent(C.EV_ABS, C.ABS_MT_TOOL_TYPE, androidToolToAbs(tool), timev)
+    local abs_tool = androidToolToAbs(tool)
+    -- Promote pen → eraser when the side button is held. This is the path
+    -- that makes the pencil plugin's eraser logic engage on Sony, because
+    -- its handleStylusSlot keys off slot.tool == TOOL_TYPE_ERASER (2).
+    if abs_tool == 1 then
+        local buttons = android.lib.AMotionEvent_getButtonState(event)
+        if bit.band(buttons, ERASER_BUTTON_MASK) ~= 0 then
+            abs_tool = 2
+        end
+    end
+    genEmuEvent(C.EV_ABS, C.ABS_MT_TOOL_TYPE, abs_tool, timev)
 end
 
 local function genTouchDownEvent(event, slot, index)
@@ -140,11 +159,6 @@ end
 -- KOReader's NativeActivity drains all AInputEvents here, so without
 -- this forward the Java view never sees the events and DHW + the stroke
 -- bitmap render never engage.
-local ERASER_BUTTON_MASK = bit.bor(
-    C.AMOTION_EVENT_BUTTON_TERTIARY,
-    C.AMOTION_EVENT_BUTTON_STYLUS_PRIMARY,
-    C.AMOTION_EVENT_BUTTON_STYLUS_SECONDARY)
-
 local function maybeForwardStylusToOverlay(motion_event, action_masked, action_full)
     if not android.stylusOverlayInjectEvent then return end
     local idx = 0
