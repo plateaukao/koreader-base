@@ -16,6 +16,17 @@ local full, partial, full_ui, partial_ui, fast, delay_page, delay_ui, delay_fast
 
 local framebuffer = {}
 
+-- Sony DPT: while a stylus stroke is in flight, DHW (kernel) is painting
+-- pixels directly into the EPD framebuffer. Any blit/refresh we issue from
+-- here would either fight DHW (ANativeWindow_lock wiping kernel pixels) or
+-- spend EPD bandwidth on no-op refreshes. Skip until pen-up.
+local function stylusOwnsSurface()
+    if android.stylusOverlayOwnsSurface then
+        return android.stylusOverlayOwnsSurface()
+    end
+    return false
+end
+
 -- update a region of the screen
 function framebuffer:_updatePartial(mode, delay, x, y, w, h)
     local bb = self.full_bb or self.bb
@@ -146,6 +157,7 @@ function framebuffer:_updateWindow()
 end
 
 function framebuffer:refreshFullImp(x, y, w, h) -- luacheck: ignore
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_screen then
         self:_updateFull()
@@ -153,6 +165,7 @@ function framebuffer:refreshFullImp(x, y, w, h) -- luacheck: ignore
 end
 
 function framebuffer:refreshPartialImp(x, y, w, h)
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_full_support then
         self:_updatePartial(partial, delay_page, x, y, w, h)
@@ -160,6 +173,7 @@ function framebuffer:refreshPartialImp(x, y, w, h)
 end
 
 function framebuffer:refreshFlashPartialImp(x, y, w, h)
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_full_support then
         self:_updatePartial(full, delay_page, x, y, w, h)
@@ -167,6 +181,7 @@ function framebuffer:refreshFlashPartialImp(x, y, w, h)
 end
 
 function framebuffer:refreshUIImp(x, y, w, h)
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_full_support then
         self:_updatePartial(partial_ui, delay_ui, x, y, w, h)
@@ -174,6 +189,7 @@ function framebuffer:refreshUIImp(x, y, w, h)
 end
 
 function framebuffer:refreshFlashUIImp(x, y, w, h)
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_full_support then
         self:_updatePartial(full_ui, delay_ui, x, y, w, h)
@@ -181,6 +197,7 @@ function framebuffer:refreshFlashUIImp(x, y, w, h)
 end
 
 function framebuffer:refreshFastImp(x, y, w, h)
+    if stylusOwnsSurface() then return end
     self:_updateWindow()
     if has_eink_full_support then
         self:_updatePartial(fast, delay_fast, x, y, w, h)
