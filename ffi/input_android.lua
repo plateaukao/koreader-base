@@ -270,11 +270,13 @@ local function motionEventHandler(motion_event)
 end
 
 local SUPERNOTE_SIDEBAR_CODES = { [301] = true, [310] = true }
+local SUPERNOTE_DOUBLE_TO_SINGLE = { [300] = 301, [309] = 310 }
 
 local sidebar_page_turn_disabled = false
-local sidebar_had_repeat = {} -- per-code: true if repeat was seen between DOWN and UP
+local sidebar_had_repeat = {}
+local sidebar_double_finger = {} -- per single-finger code: true if 300/309 DOWN was seen
 local stylus_is_down = false
-local TAP_THRESHOLD_NS = 200000000 -- 200ms in nanoseconds
+local TAP_MAX_NS = 300000000 -- 300ms in nanoseconds
 
 function input.setSidebarPageTurnDisabled(disabled)
     sidebar_page_turn_disabled = disabled
@@ -309,6 +311,14 @@ local function keyEventHandler(key_event)
     if code == C.AKEYCODE_BACK and android.isBackButtonIgnored() then
         return 1
     end
+    -- 300/309: double-finger signal. Mark the corresponding single-finger code.
+    local single_for = SUPERNOTE_DOUBLE_TO_SINGLE[tonumber(code)]
+    if single_for then
+        if action == C.AKEY_EVENT_ACTION_DOWN then
+            sidebar_double_finger[single_for] = true
+        end
+        return 1
+    end
     if SUPERNOTE_SIDEBAR_CODES[tonumber(code)] then
         if sidebar_page_turn_disabled or stylus_is_down then
             return 1
@@ -323,10 +333,18 @@ local function keyEventHandler(key_event)
             end
         elseif action == C.AKEY_EVENT_ACTION_UP then
             local dominated = sidebar_had_repeat[c]
+            local is_double = sidebar_double_finger[c]
             sidebar_had_repeat[c] = nil
-            if not dominated then
+            sidebar_double_finger[c] = nil
+            if is_double then
+                -- Double finger: emit 300/309 for tool toggle
+                local double_code = (c == 301) and 300 or 309
+                local ts = android.lib.AKeyEvent_getEventTime(key_event)
+                genEmuEvent(C.EV_KEY, double_code, 1, nil, ts)
+                genEmuEvent(C.EV_KEY, double_code, 0, nil, ts)
+            elseif not dominated then
                 local dt = tonumber(android.lib.AKeyEvent_getEventTime(key_event) - android.lib.AKeyEvent_getDownTime(key_event))
-                if dt < TAP_THRESHOLD_NS then
+                if dt < TAP_MAX_NS then
                     local ts = android.lib.AKeyEvent_getEventTime(key_event)
                     genEmuEvent(C.EV_KEY, code, 1, nil, ts)
                     genEmuEvent(C.EV_KEY, code, 0, nil, ts)
