@@ -208,6 +208,15 @@ local function motionEventHandler(motion_event)
 
     local action = android.lib.AMotionEvent_getAction(motion_event)
     local flags = bit.band(action, C.AMOTION_EVENT_ACTION_MASK)
+    -- Track stylus contact for sidebar suppression
+    local ok_tool, tool0 = pcall(android.lib.AMotionEvent_getToolType, motion_event, 0)
+    if ok_tool and (tool0 == C.AMOTION_EVENT_TOOL_TYPE_STYLUS or tool0 == C.AMOTION_EVENT_TOOL_TYPE_ERASER) then
+        if flags == C.AMOTION_EVENT_ACTION_DOWN or flags == C.AMOTION_EVENT_ACTION_POINTER_DOWN then
+            stylus_is_down = true
+        elseif flags == C.AMOTION_EVENT_ACTION_UP or flags == C.AMOTION_EVENT_ACTION_CANCEL then
+            stylus_is_down = false
+        end
+    end
     maybeForwardStylusToOverlay(motion_event, flags, action)
     if flags == C.AMOTION_EVENT_ACTION_DOWN then
         -- Happens on the *first* contact of a gesture (data is always at index 0),
@@ -260,6 +269,19 @@ local function motionEventHandler(motion_event)
     end
 end
 
+local SUPERNOTE_SIDEBAR_CODES = { [301] = true, [310] = true }
+local SUPERNOTE_DOUBLE_TO_SINGLE = { [300] = 301, [309] = 310 }
+
+local sidebar_page_turn_disabled = false
+local sidebar_had_repeat = {}
+local sidebar_double_finger = {} -- per single-finger code: true if 300/309 DOWN was seen
+local stylus_is_down = false
+local TAP_MAX_NS = 300000000 -- 300ms in nanoseconds
+
+function input.setSidebarPageTurnDisabled(disabled)
+    sidebar_page_turn_disabled = disabled
+end
+
 local function keyEventHandler(key_event)
     local code = android.lib.AKeyEvent_getKeyCode(key_event)
     local action = android.lib.AKeyEvent_getAction(key_event)
@@ -287,6 +309,48 @@ local function keyEventHandler(key_event)
         end
     end
     if code == C.AKEYCODE_BACK and android.isBackButtonIgnored() then
+        return 1
+    end
+    -- 300/309: double-finger signal. Mark the corresponding single-finger code.
+    local single_for = SUPERNOTE_DOUBLE_TO_SINGLE[tonumber(code)]
+    if single_for then
+        if action == C.AKEY_EVENT_ACTION_DOWN then
+            sidebar_double_finger[single_for] = true
+        end
+        return 1
+    end
+    if SUPERNOTE_SIDEBAR_CODES[tonumber(code)] then
+        if sidebar_page_turn_disabled or stylus_is_down then
+            return 1
+        end
+        local c = tonumber(code)
+        if action == C.AKEY_EVENT_ACTION_DOWN then
+            local rep = android.lib.AKeyEvent_getRepeatCount(key_event)
+            if rep == 0 then
+                sidebar_had_repeat[c] = false
+            else
+                sidebar_had_repeat[c] = true
+            end
+        elseif action == C.AKEY_EVENT_ACTION_UP then
+            local dominated = sidebar_had_repeat[c]
+            local is_double = sidebar_double_finger[c]
+            sidebar_had_repeat[c] = nil
+            sidebar_double_finger[c] = nil
+            if is_double then
+                -- Double finger: emit 300/309 for tool toggle
+                local double_code = (c == 301) and 300 or 309
+                local ts = android.lib.AKeyEvent_getEventTime(key_event)
+                genEmuEvent(C.EV_KEY, double_code, 1, nil, ts)
+                genEmuEvent(C.EV_KEY, double_code, 0, nil, ts)
+            elseif not dominated then
+                local dt = tonumber(android.lib.AKeyEvent_getEventTime(key_event) - android.lib.AKeyEvent_getDownTime(key_event))
+                if dt < TAP_MAX_NS then
+                    local ts = android.lib.AKeyEvent_getEventTime(key_event)
+                    genEmuEvent(C.EV_KEY, code, 1, nil, ts)
+                    genEmuEvent(C.EV_KEY, code, 0, nil, ts)
+                end
+            end
+        end
         return 1
     end
     if action == C.AKEY_EVENT_ACTION_DOWN then
