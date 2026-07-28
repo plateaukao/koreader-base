@@ -201,6 +201,26 @@ local function maybeForwardStylusToOverlay(motion_event, action_masked, action_f
     end
 end
 
+-- Rockchip EBC (HyRead M08P / RK3576 & friends): no kernel DHW or firmware
+-- ink, so low-latency stylus comes from forcing the EBC's fast A2 waveform
+-- while a stroke is in flight. Toggle it at the input layer — force A2 on a
+-- stylus/eraser DOWN, clear it on UP/CANCEL — so normal UI / page refreshes
+-- keep their usual (clean) waveform. android.einkStrokeFast is a no-op where
+-- the eink service is absent, so this is safe on every other device.
+local function maybeToggleEinkStrokeFast(motion_event, flags)
+    if not android.einkStrokeFast then return end
+    if flags == C.AMOTION_EVENT_ACTION_DOWN then
+        local ok, tool = pcall(android.lib.AMotionEvent_getToolType, motion_event, 0)
+        if ok and (tool == C.AMOTION_EVENT_TOOL_TYPE_STYLUS
+                   or tool == C.AMOTION_EVENT_TOOL_TYPE_ERASER) then
+            android.einkStrokeFast(true)
+        end
+    elseif flags == C.AMOTION_EVENT_ACTION_UP
+        or flags == C.AMOTION_EVENT_ACTION_CANCEL then
+        android.einkStrokeFast(false)
+    end
+end
+
 local function motionEventHandler(motion_event)
     if android.isTouchscreenIgnored() then
         return
@@ -209,6 +229,7 @@ local function motionEventHandler(motion_event)
     local action = android.lib.AMotionEvent_getAction(motion_event)
     local flags = bit.band(action, C.AMOTION_EVENT_ACTION_MASK)
     maybeForwardStylusToOverlay(motion_event, flags, action)
+    maybeToggleEinkStrokeFast(motion_event, flags)
     if flags == C.AMOTION_EVENT_ACTION_DOWN then
         -- Happens on the *first* contact of a gesture (data is always at index 0),
         local slot = android.lib.AMotionEvent_getPointerId(motion_event, 0)

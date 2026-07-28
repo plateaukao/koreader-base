@@ -11,7 +11,6 @@ local has_eink_screen, eink_platform = android.isEink()
 -- does the device needs to handle all screen refreshes
 local has_eink_full_support = android.isEinkFull()
 
-
 local full, partial, full_ui, partial_ui, fast, delay_page, delay_ui, delay_fast = android.getEinkConstants()
 
 local framebuffer = {}
